@@ -32,25 +32,22 @@ const PAL = {
   orange: { deep: [0.8, 0.22, 0.02], mid: [1, 0.48, 0.06], tip: [1, 0.66, 0.24], sheen: [1, 0.82, 0.55], spots: 16 },
   red:    { deep: [0.3, 0.01, 0.05], mid: [0.72, 0.03, 0.1], tip: [0.92, 0.22, 0.3], sheen: [1, 0.52, 0.58], spots: 9 },
 };
-// Wine-purple palette that replaces the old yellow/orange flowers; "wide" spreads the petals further open
-PAL.violet = { ...PAL.wine, wide: 1.3 };
-
 const BUD = [0.55, 0.74, 0.36], STEM = [0.28, 0.56, 0.26], THROAT = [0.6, 0.78, 0.3];
 const FILAMENT = [0.82, 0.7, 0.5], ANTHER = [0.9, 0.35, 0.08];
 // [position, size, 3D direction, palette, brightness] - back to front
 const FLOWERS = [
   [[-25, 34], 15, [-0.5, -0.55, 0.68], "white", 0.78],
   [[24, 30], 15, [0.5, -0.6, 0.62], "wine", 0.78],
-  [[-32, 64], 18, [-0.72, -0.2, 0.66], "violet", 0.9],
+  [[-32, 64], 18, [-0.72, -0.2, 0.66], "orange", 0.9],
   [[32, 60], 18, [0.68, -0.25, 0.68], "pink", 0.9],
   [[-3, 46], 19, [-0.12, -0.42, 0.9], "red", 0.9],
   [[-16, 86], 22, [-0.3, -0.18, 0.93], "pink", 1],
   [[18, 88], 21, [0.3, -0.14, 0.94], "white", 1],
-  [[1, 114], 20, [0.02, -0.28, 0.96], "violet", 1],
+  [[1, 114], 20, [0.02, -0.28, 0.96], "orange", 1],
 ].map(([pos, size, axis, pal, bright], i) => ({ pos, size, axis, pal: PAL[pal], bright, i, bud: false, start: 0.05 + 0.1 * i }));
 const BUDS = [
   [[-12, 10], 9, [-0.3, -0.95, 0.1], "red"], [[13, 7], 9, [0.35, -0.93, 0.1], "pink"],
-  [[39, 40], 8, [0.8, -0.55, 0.2], "red"], [[-41, 42], 8, [-0.8, -0.5, 0.2], "violet"],
+  [[39, 40], 8, [0.8, -0.55, 0.2], "red"], [[-41, 42], 8, [-0.8, -0.5, 0.2], "orange"],
 ].map(([pos, size, axis, pal], i) => ({ pos, size, axis, pal: PAL[pal], bright: 0.9, i: i + 20, bud: true, start: 0.15 + 0.05 * i }));
 
 // ---------------------------------------------------------------- Math
@@ -153,14 +150,13 @@ function leaf(L, grow) {
 // green throat, long curved stamens with big anthers, and a longer pistil.
 function lily(center, axis, size, open, ripe, t, seed, pal, bright) {
   if (size <= 0.3) return;
-  const wide = pal.wide || 1;                                           // per-palette extra openness
   const a3 = norm(axis), u3 = norm(cross(a3, Math.abs(a3[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), v3 = cross(a3, u3);
   const c3 = [center[0], center[1], 0], spin = rad(15) + rad(3) * wave(t, 3, seed);
   const dirAt = (phi) => add(mul(u3, Math.cos(phi)), mul(v3, Math.sin(phi)));
   const petals = [];
   for (let k = 0; k < 6; k++) {
     const inner = k % 2 === 1, radial = dirAt(spin + k * Math.PI / 3), tangent = cross(a3, radial);
-    const theta = rad(8 + (inner ? 62 : 70) * open * wide), curl = rad(135) * Math.pow(open, 1.3) / wide;   // wider spread, gentler recurve
+    const theta = rad(8 + (inner ? 62 : 70) * open), curl = rad(135) * Math.pow(open, 1.3);   // strong recurve
     const L = size * (inner ? 0.95 : 1), W = size * (inner ? 0.25 : 0.17), n = 10, pts3 = [], hws = [];
     let p = add(c3, mul(radial, size * 0.03));
     for (let i = 0; i < n; i++) {
