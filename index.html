@@ -29,11 +29,11 @@ const PAL = {
   pink:   { deep: [0.45, 0.0, 0.22], mid: [0.8, 0.12, 0.42], tip: [0.95, 0.6, 0.75], sheen: [1, 0.65, 0.8], spots: 12 },
   white:  { deep: [0.62, 0.8, 0.4], mid: [0.96, 0.96, 0.92], tip: [1, 1, 0.98], sheen: [1, 1, 1], spots: 0 },
   wine:   { deep: [0.18, 0.0, 0.12], mid: [0.45, 0.05, 0.35], tip: [0.75, 0.35, 0.65], sheen: [0.9, 0.6, 0.85], spots: 10 },
-  dark blue: { deep: [0.8, 0.22, 0.02], mid: [1, 0.48, 0.06], tip: [1, 0.66, 0.24], sheen: [1, 0.82, 0.55], spots: 16 },
+  orange: { deep: [0.8, 0.22, 0.02], mid: [1, 0.48, 0.06], tip: [1, 0.66, 0.24], sheen: [1, 0.82, 0.55], spots: 16 },
   red:    { deep: [0.3, 0.01, 0.05], mid: [0.72, 0.03, 0.1], tip: [0.92, 0.22, 0.3], sheen: [1, 0.52, 0.58], spots: 9 },
 };
 // Wine-purple palette that replaces the old yellow/orange flowers; "wide" spreads the petals further open
-PAL.violet = { ...PAL.wine, wide: 1.7 };
+PAL.violet = { ...PAL.wine, wide: 1.3 };
 
 const BUD = [0.55, 0.74, 0.36], STEM = [0.28, 0.56, 0.26], THROAT = [0.6, 0.78, 0.3];
 const FILAMENT = [0.82, 0.7, 0.5], ANTHER = [0.9, 0.35, 0.08];
@@ -199,4 +199,101 @@ function lily(center, axis, size, open, ripe, t, seed, pal, bright) {
     const mid = add(c3, mul(d3, ln * 0.5)), tip = add(add(c3, mul(d3, ln)), mul(radial, pistil ? 0 : size * 0.12 * open));
     brush([[c3[0], c3[1]], [mid[0], mid[1]], [tip[0], tip[1]]], [0.25, 0.2, 0.17], (i) => set(i, 0.55 * bright, FILAMENT));
     if (!pistil) brush([[tip[0] - d3[0] * 1.2, tip[1] - d3[1] * 1.2], [tip[0] + d3[0] * 0.6, tip[1] + d3[1] * 0.6]], [0.65, 0.65], (i) => set(i, 0.9 * bright, ANTHER));
-    else brush([[tip[0], tip[1]], [tip[0] +
+    else brush([[tip[0], tip[1]], [tip[0] + d3[0] * 0.8, tip[1] + d3[1] * 0.8]], [0.5, 0.5], (i) => set(i, 0.8 * bright, [0.6, 0.8, 0.4]));
+  }
+}
+
+// ---------------------------------------------------------------- Layout
+const STEM_DUR = 1.0, easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
+const rnd = (k) => hash3(k, 911, 37) / 4294967296;
+for (const o of [...FLOWERS, ...BUDS]) {
+  o.baseX = o.pos[0] * 0.12; o.end = o.start + STEM_DUR;
+  o.bulge = 2.5 * Math.sign(o.pos[0] || 1) * (o.i % 2 ? 1 : -0.6);
+  o.path = curve([o.baseX, 172], o.pos, o.bulge, 1, 14);
+  o.tOpen = o.bud ? 0 : Math.max(1.7 + (o.i % 4) * 0.3, o.end + 0.6);
+}
+for (const f of FLOWERS) {
+  f.leaves = (f.bright > 0.8 ? [0.12, 0.3, 0.48, 0.66] : [0.55, 0.72]).map((frac, j) => {
+    const sd = f.i * 31 + j * 7 + 3, fi = frac * (f.path.length - 1), k = Math.min(f.path.length - 2, Math.floor(fi)), u = fi - k;
+    const a = f.path[k], b = f.path[k + 1], stemAng = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const ang = stemAng + ((f.i + j) % 2 ? 1 : -1) * rad(28 + rnd(sd + 1) * 30);
+    return { x: a[0] + (b[0] - a[0]) * u, y: a[1] + (b[1] - a[1]) * u, stemAng, ang, dir: Math.cos(ang) >= 0 ? 1 : -1,
+      len: (34 - j * 4.5) * (0.8 + rnd(sd + 2) * 0.4) * (f.bright > 0.8 ? 1 : 0.75), wid: 3 + rnd(sd + 3) * 1.1,
+      droop: rad(25 + rnd(sd + 4) * 45), tAt: f.start + STEM_DUR * (1 - Math.cbrt(1 - frac)) };
+  });
+}
+
+// ---------------------------------------------------------------- Scene
+function scene(t) {
+  for (let r = 0; r < ROWS; r++) {
+    const h = clamp((ROWS + 10 - Yr[r]) / 140), w = t - 0.4 * h;
+    rowShift[r] = WIND * (0.6 * wave(w, 2) + 0.3 * wave(w, 3, 1) + 0.1 * wave(w, 5, 2)) * Math.pow(h, 1.5);
+  }
+  lum.fill(0);
+  for (const f of FLOWERS) for (const L of f.leaves) leaf(L, smooth(L.tAt, L.tAt + 0.55, t));
+  for (const o of [...BUDS, ...FLOWERS]) tube(curve([o.baseX, 172], o.pos, o.bulge, easeOut((t - o.start) / STEM_DUR), 14), 0.8, 0.5);
+  for (const f of FLOWERS) {
+    if (t < f.end) continue;
+    const swell = smooth(f.end, f.end + 0.6, t), ripe = smooth(f.tOpen - 1, f.tOpen + 0.3, t), opening = smooth(f.tOpen, f.tOpen + 1.6, t);
+    const breathe = 0.18 * (0.5 - 0.5 * Math.cos(TAU * (t - f.tOpen - 3) / 7 + f.i * 0.9)) * smooth(f.tOpen + 1.6, f.tOpen + 3, t);
+    const open = opening * (1 - breathe);
+    lily(f.pos, f.axis, f.size * SIZE * (0.35 + 0.65 * swell) * (0.5 + 0.5 * Math.max(open, ripe * 0.6)), open, ripe, t, f.i * 7 + 3, f.pal, f.bright);
+  }
+  for (const b of BUDS) {
+    if (t < b.end) continue;
+    const swell = smooth(b.end, b.end + 0.6, t);
+    lily(b.pos, b.axis, b.size * (0.4 + 0.6 * swell), 0.04 + 0.03 * wave(t, 2, b.i), 0.4 * swell, t, 90 + b.i, b.pal, 0.9);
+  }
+  const fade = smooth(0, 0.2, t);
+  if (fade < 1) for (let i = 0; i < N; i++) lum[i] *= fade;
+}
+
+// ---------------------------------------------------------------- Characters -> image
+const view = document.getElementById("view"), ctx = view.getContext("2d");
+const W = COLS * CW, H = ROWS * CH;
+view.width = W; view.height = H;
+const START = [], COUNT = BUCKETS.map((b) => b.length);
+BUCKETS.reduce((s, b, k) => (START[k] = s, s + b.length), 0);
+const MASKS = [...BUCKETS.join("")].map((ch) => {
+  const g = document.createElement("canvas"); g.width = CW; g.height = CH;
+  const gx = g.getContext("2d"); gx.font = FONT; gx.textBaseline = "top"; gx.fillStyle = "#fff"; gx.fillText(ch, 0, 0);
+  const d = gx.getImageData(0, 0, CW, CH).data, m = new Uint8Array(CW * CH);
+  for (let k = 0; k < m.length; k++) m[k] = d[k * 4 + 3];
+  return m;
+});
+const ascii = document.createElement("canvas"); ascii.width = W; ascii.height = H;
+const actx = ascii.getContext("2d"), img = actx.createImageData(W, H), px32 = new Uint32Array(img.data.buffer);
+const glow = document.createElement("canvas"); glow.width = Math.ceil(W / 6); glow.height = Math.ceil(H / 6);
+const gctx = glow.getContext("2d");
+
+function draw(t) {
+  px32.fill(0);
+  const fidx = Math.floor(t * FPS / 3);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const i = r * COLS + c, L = lum[i];
+    let level = 0;
+    while (level < LEVELS.length && L >= LEVELS[level]) level++;
+    if (!level) continue;
+    const m = MASKS[START[level] + hash3(r, c, fidx) % COUNT[level]], k = (0.45 + 0.75 * L) * 1.6 * 255, j = i * 3;
+    const R = Math.min(255, rgb[j] * k) | 0, G = Math.min(255, rgb[j + 1] * k) | 0, B = Math.min(255, rgb[j + 2] * k) | 0;
+    for (let y = 0, o = r * CH * W + c * CW, mi = 0; y < CH; y++, o += W)
+      for (let x = 0; x < CW; x++, mi++) if (m[mi]) px32[o + x] = (m[mi] << 24) | (B << 16) | (G << 8) | R;
+  }
+  actx.putImageData(img, 0, 0);
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(ascii, 0, 0);
+  gctx.clearRect(0, 0, glow.width, glow.height); gctx.drawImage(ascii, 0, 0, glow.width, glow.height);
+  ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = GLOW;
+  ctx.imageSmoothingEnabled = true; ctx.drawImage(glow, 0, 0, W, H); ctx.restore();
+}
+
+// ---------------------------------------------------------------- Playback
+const t0 = performance.now();
+let last = -1e9;
+(function tick(now) {
+  if (now - last >= 1000 / FPS - 2) { last = now; const t = (now - t0) / 1000; scene(t); draw(t); }
+  requestAnimationFrame(tick);
+})(performance.now());
+</script>
+</body>
+</html>
