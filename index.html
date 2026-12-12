@@ -1,6 +1,31 @@
+
 <!doctype html>
-<html lang="th">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>ASCII flower bou
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASCII Lily Bouquet</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  /* Fill the browser window (scaled as large as possible without cropping the flowers; the rest is black) */
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block;
+    object-fit: contain; background: #000; }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="A bouquet of lilies drawn with text characters"></canvas>
+
+<script>
+"use strict";
+// ================================================================ Settings
+const FONT_SIZE = 10, FPS = 30;
+const FONT = `${FONT_SIZE}px Menlo, Consolas, "DejaVu Sans Mono", "Courier New", monospace`;
+const probe = document.createElement("canvas").getContext("2d");
+probe.font = FONT;
+const CW = Math.max(1, Math.round(probe.measureText("M").width)), CH = Math.round(FONT_SIZE * 1.15);
+// Character grid: always 160 rows tall; the width follows the window's aspect ratio -> the image fits the browser exactly
+const ROWS = 160;
+const COLS = Math.max(150, Math.min(640, Math.round(ROWS * CH / CW * innerWidth / Math.max(1, innerHeight))));
+const N = COLS * ROWS;
+const WAVE_PERIOD = 14, BREATH = 7, BREATH_DEPTH = 0.18;
+const settings = { wind: 3, size: 1.8, glow: 0.6 };   //
