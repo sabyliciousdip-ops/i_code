@@ -1,0 +1,353 @@
+"""about_cover.py - a black and white beach under a flat grey sky, an old car sunk
+in the sand and covered in chalk scribbles, and a man standing on its roof with
+his arms out, balancing. The beach and the sky are there from the start (empty);
+then the car is drawn on the pale page (outline first, then the body, then the
+chalk scribbles), and last the man, from his feet up to his hands, all in under
+six seconds. Then it lives a little: the clouds drift, the sea shimmers, he sways
+to keep his balance, and two gulls cross the sky.
+  -- input:  your cover image (square, 640x640 works best)
+A 20 s silent clip that starts on the empty beach.
+
+    pip install pillow numpy
+    python about_cover.py cover.jpg                  # -> cover_ascii.gif
+    python about_cover.py cover.jpg --still 4.5      # one frame at t=4.5 s (PNG)
+
+Timeline (seconds)
+    0.0 -  1.5   empty beach: sky, sea, sand
+    1.5 -  2.8   car outline is drawn, left to right
+    2.8 -  4.0   car body fills in, top to bottom
+    4.0 -  5.2   chalk scribbles appear across the car
+    5.2 -  7.0   the man is drawn from his feet up to his hands
+    6.0 -  8.0   life fades in (everything below keeps going until 20 s)
+    ...          clouds drift, sea shimmers, shoreline breathes, he sways
+    9.5 - 17.0   first gull crosses the sky
+   11.5 - 19.5   second gull crosses the sky
+"""
+import argparse
+import math
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+
+# ---- clip -----------------------------------------------------------------------
+DURATION = 20.0
+TAU = 2 * math.pi
+T_OUTLINE = (1.5, 2.8)
+T_BODY = (2.8, 4.0)
+T_CHALK = (4.0, 5.2)
+T_MAN = (5.2, 7.0)
+T_LIFE = (6.0, 8.0)            # ambient motion ramps up over this window
+SWAY_PERIOD = 4.0              # seconds per sway / ripple cycle
+GULLS = [  # (height as fraction of image, enter time, exit time)
+    (0.20, 9.5, 17.0),
+    (0.30, 11.5, 19.5),
+]
+
+# ---- look -----------------------------------------------------------------------
+PAPER = (233, 231, 227)
+MIDGREY = (146, 144, 140)       # soft tint under mid-tone areas (sea, wet sand)
+SHADOW = (10, 10, 10)          # colour of the soft dark mosaic under the text
+SKY_SET = "~il!I1"             # light -> dense
+SEA_SET = "crvxzun"
+GROUND_SET = "rxJYXUCZO0Qmwpdbk"
+DARK_SET = "#MW&8B@%"
+GULL_FRAMES = ["\\v/", "-v-", "/v\\", "-v-"]
+FONT_PATHS = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
+    "C:/Windows/Fonts/consola.ttf",
+]
+
+# ---- layout of THIS cover (fractions of the image) ----------------------------------
+HORIZON = 0.503                        # sky | sea
+SHORE = 0.640                          # sea | beach (animated)
+FIG_BOX = (0.25, 0.40, 0.63, 0.596)    # the man
+PIVOT = (0.455, 0.596)                 # his feet on the roof
+CAR_BOX = (0.12, 0.570, 0.93, 0.835)   # the car
+
+
+# =====================================================================================
+#  layers
+# =====================================================================================
+def px(box, w, h):
+    return int(box[0] * w), int(box[1] * h), int(box[2] * w), int(box[3] * h)
+
+
+def smooth_noise(shape, sigma, rng):
+    """Smooth random field, rank-normalised to 0..1 (used as a reveal order)."""
+    n = Image.fromarray((rng.random(shape) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(sigma))
+    a = np.asarray(n, dtype=np.float32).ravel()
+    return (a.argsort().argsort() / a.size).reshape(shape).astype(np.float32)
+
+
+def fill_between_edges(crop, rng, noise=0.045):
+    """Replace a box with an empty version: blend left edge to right edge + sand grain."""
+    left, right = crop[:, :5].mean(axis=1), crop[:, -5:].mean(axis=1)
+    t = np.linspace(0, 1, crop.shape[1])[None, :]
+    fill = left[:, None] * (1 - t) + right[:, None] * t
+    grain = Image.fromarray(((rng.normal(0, noise, crop.shape) + 0.5) * 255).clip(0, 255).astype(np.uint8))
+    grain = np.asarray(grain.filter(ImageFilter.GaussianBlur(0.8)), dtype=np.float32) / 255 - 0.5
+    return np.clip(fill + grain * 1.6, 0, 1)
+
+
+def morph(mask, size, grow):
+    im = Image.fromarray((mask * 255).astype(np.uint8))
+    im = im.filter(ImageFilter.MaxFilter(size) if grow else ImageFilter.MinFilter(size))
+    return np.asarray(im) > 127
+
+
+class Layers:
+    def __init__(self, gray, rng):
+        h, w = gray.shape
+        self.orig = gray
+        fx0, fy0, fx1, fy1 = px(FIG_BOX, w, h)
+
+        # 1. the man: lift him out, leave smooth sky/sea behind
+        crop = gray[fy0:fy1, fx0:fx1]
+        sky = fill_between_edges(crop, rng, noise=0.0)
+        plate = gray.copy()
+        plate[fy0:fy1, fx0:fx1] = sky
+        self.fig_img = np.zeros_like(gray)
+        self.fig_mask = np.zeros_like(gray)
+        self.fig_img[fy0:fy1, fx0:fx1] = crop
+        self.fig_mask[fy0:fy1, fx0:fx1] = np.clip((sky - crop) / 0.18, 0, 1)
+
+        # 2. the car: only pixels that are really dark count as car (wet sand, sea and
+        #    reflections around it are lighter and stay as the real ground / sea)
+        cx0, cy0, cx1, cy1 = px(CAR_BOX, w, h)
+        ccrop = plate[cy0:cy1, cx0:cx1]
+        empty = fill_between_edges(ccrop, rng)
+        raw = ccrop < 0.30
+        raw = morph(morph(raw, 3, False), 3, True)                    # remove specks
+        closed = morph(morph(raw, 11, True), 11, False)               # close chalk holes
+        car = np.zeros(gray.shape, dtype=bool)
+        car[cy0:cy1, cx0:cx1] = closed
+        self.car = car
+
+        # the "empty beach" is the real scene with just the car's own shape filled in
+        hole = morph(car, 5, True)
+        filled = plate.copy()
+        filled[cy0:cy1, cx0:cx1] = empty
+        plate = np.where(hole, filled, plate)
+        self.plate = plate
+
+        # 3. car parts, in the order they get drawn
+        self.outline = morph(car, 5, True) & ~morph(car, 5, False)
+        self.chalk = car & (gray > 0.30)
+        self.body_img = np.where(self.chalk, 0.10, gray).astype(np.float32)
+
+        # 4. reveal orders (a part is visible where order <= progress)
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        n1, n2 = smooth_noise(gray.shape, 6, rng), smooth_noise(gray.shape, 4, rng)
+        self.o_outline = np.clip((xx - cx0) / (cx1 - cx0) * 0.9 + n1 * 0.1, 0, 1)
+        self.o_body = np.clip((yy - cy0) / (cy1 - cy0) * 0.85 + n1 * 0.15, 0, 1)
+        self.o_chalk = np.clip((xx - cx0) / (cx1 - cx0) * 0.4 + n2 * 0.6, 0, 1)
+        self.o_fig = np.clip(1 - (yy - fy0) / (fy1 - fy0), 0, 1)       # feet first, hands last
+
+
+# =====================================================================================
+#  motion
+# =====================================================================================
+def lin(t, span):
+    return float(np.clip((t - span[0]) / (span[1] - span[0]), 0, 1))
+
+
+def ease(x):
+    x = float(np.clip(x, 0, 1))
+    return x * x * (3 - 2 * x)
+
+
+def rotate_about(arr, angle, center, dx=0.0, dy=0.0):
+    im = Image.fromarray((arr * 255).astype(np.uint8))
+    im = im.rotate(angle, resample=Image.BICUBIC, center=center, translate=(dx, dy), fillcolor=0)
+    return np.asarray(im, dtype=np.float32) / 255
+
+
+def ambient(plate, p, amp):
+    """Clouds drift, sea ripples travel, wet sand shimmers. amp fades it in."""
+    h, w = plate.shape
+    out = plate.copy()
+    hz, sh = int(HORIZON * h), int(SHORE * h)
+    out[:hz] = np.roll(out[:hz], int(round(11 * amp * math.sin(p + 0.6))), axis=1)
+    for y in range(hz, sh):
+        k = (y - hz) / (sh - hz)
+        dx = (1.5 + 3.5 * k) * math.sin(2 * p - y * 0.22) + 1.5 * math.sin(p + y * 0.05)
+        out[y] = np.roll(out[y], int(round(dx * amp)))
+    for y in range(sh, int(0.84 * h), 2):
+        out[y] = np.roll(out[y], int(round(1.5 * amp * math.sin(2 * p + y * 0.3))))
+    return out
+
+
+def compose(L, t):
+    """Full-resolution grayscale picture at time t, plus the ambient amount."""
+    amp = ease(lin(t, T_LIFE))
+    p = TAU * t / SWAY_PERIOD
+    out = ambient(L.plate, p, amp)
+
+    out = np.where(L.outline & (L.o_outline <= lin(t, T_OUTLINE) * 1.001) & (lin(t, T_OUTLINE) > 0), 0.10, out)
+    out = np.where(L.car & (L.o_body <= lin(t, T_BODY) * 1.001) & (lin(t, T_BODY) > 0), L.body_img, out)
+    out = np.where(L.chalk & (L.o_chalk <= lin(t, T_CHALK) * 1.001) & (lin(t, T_CHALK) > 0), L.orig, out)
+
+    q = lin(t, T_MAN)
+    if q > 0:
+        vis = (L.o_fig <= q).astype(np.float32)
+        h, w = out.shape
+        center = (PIVOT[0] * w, PIVOT[1] * h)
+        ang = amp * (4.5 * math.sin(p) + 1.6 * math.sin(2 * p + 0.9))
+        dx, dy = amp * 2.5 * math.sin(p + 1.2), amp * 1.2 * math.sin(2 * p)
+        f = rotate_about(L.fig_img * vis, ang, center, dx, dy)
+        m = rotate_about(L.fig_mask * vis, ang, center, dx, dy)
+        out = out * (1 - m) + f * m
+    return out, amp, p
+
+
+# =====================================================================================
+#  ASCII conversion
+# =====================================================================================
+def cell_tones(gray, cols, rows):
+    img = Image.fromarray((np.clip(gray, 0, 1) * 255).astype(np.uint8)).resize((cols, rows), Image.LANCZOS)
+    img = img.filter(ImageFilter.UnsharpMask(radius=1.2, percent=70, threshold=2))
+    t = np.asarray(img, dtype=np.float32) / 255
+    return np.where(t < 0.42, 0.42 * (t / 0.42) ** 0.6, t)             # spread out the darks
+
+
+def region_ranges(tone):
+    rows = tone.shape[0]
+    ys = (np.arange(rows)[:, None] + 0.5) / rows
+    out = []
+    for lo, hi in [(0, HORIZON), (HORIZON, SHORE), (SHORE, 1.0)]:
+        sel = tone[(ys >= lo) & (ys < hi) & (tone > 0.42)]
+        out.append((np.percentile(sel, 3), np.percentile(sel, 97)) if sel.size else (0.4, 0.9))
+    return out
+
+
+def build_text(tone, ref, rng, p, amp, flicker):
+    rows, cols = tone.shape
+    ys = (np.arange(rows)[:, None] + 0.5) / rows
+    xs = (np.arange(cols)[None, :] + 0.5) / cols
+    shore = SHORE + amp * (0.007 * np.sin(TAU * 2.2 * xs + p) + 0.004 * np.sin(TAU * 5 * xs - 2 * p))
+    region = np.where(ys < HORIZON, 0, np.where(ys < shore, 1, 2))     # 0 sky, 1 sea, 2 ground
+
+    chars = np.full((rows, cols), " ", dtype="<U1")
+    for r, S in enumerate([SKY_SET, SEA_SET, GROUND_SET]):
+        lo, hi = ref[r]
+        n = np.clip((tone - lo) / (hi - lo + 1e-6), 0, 1)
+        idx = (1 - n) * (len(S) - 1) + rng.normal(0, flicker, tone.shape)
+        idx = np.clip(np.round(idx), 0, len(S) - 1).astype(int)
+        chars = np.where(region == r, np.array(list(S))[idx], chars)
+
+    dark = (tone < 0.30) & (ys > 0.40)                                  # car, man, seaweed
+    d_idx = np.clip(np.round((0.30 - tone) / 0.30 * (len(DARK_SET) - 1)
+                             + rng.normal(0, flicker, tone.shape)), 0, len(DARK_SET) - 1).astype(int)
+    return np.where(dark, np.array(list(DARK_SET))[d_idx], chars)
+
+
+def add_gulls(chars, tone, t):
+    rows, cols = chars.shape
+    for k, (height, t0, t1) in enumerate(GULLS):
+        if not (t0 <= t <= t1):
+            continue
+        u = (t - t0) / (t1 - t0)
+        c = int(-3 + (cols + 6) * u)
+        r = int((height + 0.012 * math.sin(TAU * (t * 0.6 + k * 0.37))) * rows)
+        glyphs = GULL_FRAMES[int(t * 5 + k) % len(GULL_FRAMES)]
+        for i, g in enumerate(glyphs):
+            if 0 <= c + i < cols and 0 <= r < rows:
+                chars[r, c + i], tone[r, c + i] = g, 0.62
+
+
+def glyph_gray(t):
+    """Ink colour of a glyph. On light ground: darker for darker tones.
+    On the dark mosaic: slightly lighter than the shadow so the text still reads."""
+    t = np.clip(t, 0, 1)
+    return np.where(t >= 0.42, 24 + 118 * t ** 2.3, 34 + 120 * t).astype(int)
+
+
+def draw_frame(chars, tone, fine, font, cw, ch):
+    rows, cols = chars.shape
+    W, H = cols * cw, rows * ch
+
+    # 1. soft blocky shadow: half-height blocks (cell wide x half a cell tall), blurred a little
+    depth = np.clip((0.50 - fine) / 0.30, 0, 1)                       # 0 = none, 1 = black
+    mask = Image.fromarray((depth * 255).astype(np.uint8)).resize((W, H), Image.NEAREST)
+    mask = mask.filter(ImageFilter.GaussianBlur(cw * 0.25))
+    tint = np.clip((0.90 - fine) / 0.26, 0, 1) * 0.85                 # mid-tones -> grey ground
+    yf = ((np.arange(fine.shape[0]) + 0.5) / fine.shape[0])[:, None]
+    tint = np.maximum(tint, np.where((yf >= HORIZON) & (yf < SHORE), 0.45, 0.0))   # the sea is always a visible band
+    tint = Image.fromarray((tint * 255).astype(np.uint8)).resize((W, H), Image.NEAREST)
+    tint = tint.filter(ImageFilter.GaussianBlur(cw * 0.5))
+    base = Image.composite(Image.new("RGB", (W, H), MIDGREY), Image.new("RGB", (W, H), PAPER), tint)
+    im = Image.composite(Image.new("RGB", (W, H), SHADOW), base, mask)
+
+    # 2. the characters on top
+    d = ImageDraw.Draw(im)
+    g = glyph_gray(tone)
+    for r in range(rows):
+        for c in range(cols):
+            if chars[r, c] != " ":
+                v = int(g[r, c])
+                d.text((c * cw, r * ch), chars[r, c], font=font, fill=(v, v, v))
+    return im
+
+
+# =====================================================================================
+def load_font(size):
+    for f in FONT_PATHS:
+        try:
+            return ImageFont.truetype(f, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("image")
+    ap.add_argument("--cols", type=int, default=100)
+    ap.add_argument("--fps", type=int, default=6)
+    ap.add_argument("--font-size", type=int, default=11)
+    ap.add_argument("--flicker", type=float, default=0.22)
+    ap.add_argument("--still", type=float, help="render only this time (s) to a PNG")
+    ap.add_argument("--out", default=None)
+    a = ap.parse_args()
+
+    rng = np.random.default_rng(3)
+    gray = np.asarray(ImageOps.autocontrast(
+        Image.open(a.image).convert("L").resize((640, 640), Image.LANCZOS), cutoff=0.5),
+        dtype=np.float32) / 255
+    L = Layers(gray, rng)
+
+    font = load_font(a.font_size)
+    cw, ch = int(round(font.getlength("M"))), int(round(a.font_size * 1.2))
+    rows = int(round(a.cols * cw / ch))
+    ref = region_ranges(cell_tones(compose(L, DURATION - 0.1)[0], a.cols, rows))
+
+    def render(t):
+        img, amp, p = compose(L, t)
+        tone = cell_tones(img, a.cols, rows)
+        fine = cell_tones(img, a.cols, rows * 2)
+        tone = np.clip(tone + rng.normal(0, 0.012 * amp, tone.shape), 0, 1)
+        chars = build_text(tone, ref, rng, p, amp, a.flicker)
+        add_gulls(chars, tone, t)
+        return draw_frame(chars, tone, fine, font, cw, ch)
+
+    if a.still is not None:
+        render(a.still).save(a.out or f"still_{a.still:.1f}.png")
+        return
+
+    n = int(DURATION * a.fps)
+    frames = []
+    for i in range(n):
+        frames.append(render(i / a.fps))
+        if i % 20 == 0:
+            print(f"frame {i + 1}/{n}")
+    pal = frames[-1].quantize(colors=32, method=Image.Quantize.MEDIANCUT)
+    q = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+    out = a.out or "cover_ascii.gif"
+    q[0].save(out, save_all=True, append_images=q[1:], duration=int(1000 / a.fps),
+              loop=0, optimize=True, disposal=1)
+    print(f"Wrote {out}: {n} frames, {frames[0].size[0]}x{frames[0].size[1]}px, {DURATION:.0f}s")
+
+
+if __name__ == "__main__":
+    main()
