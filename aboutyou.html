@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASCII Art</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #e9e7e4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    width: min(96vmin, 700px);
+    height: min(96vmin, 700px);
+    background: #e9e7e4;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<script>
+(() => {
+  const COLS = 100, ROWS = 100, CELL = 7;
+  const HORIZON = 50;               // row where sky ends and ground begins
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+
+  canvas.width  = COLS * CELL * dpr;
+  canvas.height = ROWS * CELL * dpr;
+  ctx.scale(dpr, dpr);
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "center";
+
+  /* ---------- noise helpers ---------- */
+  function hash(x, y) {
+    let h = x * 374761393 + y * 668265263;
+    h = (h ^ (h >> 13)) * 1274126177;
+    return ((h ^ (h >> 16)) >>> 0) / 4294967295;
+  }
+  const smooth = t => t * t * (3 - 2 * t);
+  function vnoise(x, y) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const xf = smooth(x - xi), yf = smooth(y - yi);
+    const a = hash(xi, yi),     b = hash(xi + 1, yi);
+    const c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
+    return (a + (b - a) * xf) + ((c + (d - c) * xf) - (a + (b - a) * xf)) * yf;
+  }
+  function fbm(x, y) {
+    return vnoise(x, y) * 0.55 + vnoise(x * 2.1, y * 2.1) * 0.3 + vnoise(x * 4.3, y * 4.3) * 0.15;
+  }
+  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+  const sstep = (a, b, v) => smooth(clamp((v - a) / (b - a)));
+
+  /* ---------- character ramps ---------- */
+  const SKY_RAMP    = "~~~ii!!lll1III".split("");
+  const GROUND_RAMP = "xxvvrrcczzuuZZOOQQmmwwbbddkk##@".split("");
+
+  /* ---------- draw one frame ---------- */
+  function frame(t) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#e9e7e4";
+    ctx.fillRect(0, 0, COLS * CELL, ROWS * CELL);
+
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        let ch, gray, bold = false;
+
+        if (y < HORIZON) {
+          /* ----- SKY ----- */
+          const n = fbm(x * 0.06 + t * 0.015, y * 0.18 + t * 0.004);
+          const top = 1 - y / HORIZON;                       // 1 at top, 0 at horizon
+          const v = clamp(n * 0.9 + top * 0.45 - 0.12 + (hash(x, y) - 0.5) * 0.25);
+          ch = SKY_RAMP[Math.floor(v * (SKY_RAMP.length - 1))];
+          gray = 70 + Math.floor((1 - v) * 55) + Math.floor(sstep(0.7, 1, y / HORIZON) * 40);
+        } else {
+          /* ----- GROUND / WATER ----- */
+          const d = (y - HORIZON) / (ROWS - HORIZON);        // 0 at horizon, 1 at bottom
+          const wave = fbm(x * 0.07 - t * 0.02, y * 0.12 + t * 0.01);
+          const blot = fbm(x * 0.09 + t * 0.03, y * 0.16 - t * 0.012);
+
+          // distant peak near the horizon
+          const peak = Math.exp(-Math.pow((x - 36) / 5, 2)) * sstep(0.02, 0.2, d) * (1 - sstep(0.2, 0.3, d)) * 0.35;
+
+          let v = d * 0.75 + (wave - 0.5) * 0.18 + peak;
+          // dark blotches only in the lower third
+          v += sstep(0.62, 1, d) * sstep(0.5, 0.78, blot) * 0.6;
+          v += (hash(x, y) - 0.5) * 0.08;
+          v = clamp(v);
+
+          ch = GROUND_RAMP[Math.floor(v * (GROUND_RAMP.length - 1))];
+          gray = Math.floor(185 - v * 185);
+          bold = v > 0.72;
+        }
+
+        ctx.font = (bold ? "bold " : "") + "8px 'DejaVu Sans Mono', Menlo, Consolas, monospace";
+        ctx.fillStyle = `rgb(${gray},${gray},${gray})`;
+        ctx.fillText(ch, x * CELL + CELL / 2, y * CELL + CELL / 2);
+      }
+    }
+  }
+
+  /* ---------- animate ---------- */
+  let t = 0;
+  setInterval(() => { t += 1; frame(t); }, 90);   // ~11 fps, like a looping GIF
+  frame(0);
+})();
+</script>
+</body>
+</html>
